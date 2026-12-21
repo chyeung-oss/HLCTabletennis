@@ -1,1 +1,46 @@
-# HLCTabletennis
+# CCA Attendance
+
+Universal club and team attendance site for HKFYG Lee Shau Kee College CCA activities. It keeps the current training/competition marking, past-attendance edits, bulk student add, and instructor session log, and fills the official CCA 4 Instructor/Coach Attendance Record.
+
+This app is a Next.js project for the existing Vercel project `hlc-table-tennis`.
+
+## What it does
+
+- Google sign-in. Teachers get the full site. Instructors can mark/edit student attendance and open their own instructor page.
+- Teacher creates a form: blank CCA 4 file in that teacher's Google Drive, plus a Google Sheet for the activity.
+- Selecting an activity reads the Drive form and writes activity, Teacher in-Charge, Name of Instructor, venue, time, and each session's date, arrival, departure, hours, student count, and signatures.
+- Student count fills from the attendance just marked.
+- Instructor signs on screen (iPad and phone). The signature is placed on the form.
+- In-app print preview of the filled form.
+
+Teacher access is limited to emails in `TEACHER_EMAILS`. The default teacher email is `chyeung@hlc.edu.hk`.
+
+## Local run
+
+```bash
+npm install
+npm run dev
+```
+
+If Google credentials are missing, local preview sign-in is available on this machine only. Vercel deployments require Google sign-in.
+
+## Vercel environment variables
+
+Set these on the existing `hlc-table-tennis` project. Do not invent values.
+
+| Name | Purpose |
+| --- | --- |
+| `GOOGLE_CLIENT_ID` | Google OAuth client ID |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth client secret |
+| `SESSION_SECRET` | Random string used to sign the session cookie |
+| `APP_URL` | Public site URL, for example `https://hlc-table-tennis.vercel.app` |
+| `TEACHER_EMAILS` | Optional. Defaults to `chyeung@hlc.edu.hk` |
+
+Google Cloud setup:
+
+1. Create an OAuth client of type Web application.
+2. Enable Google Drive API and Google Sheets API.
+3. Add authorized redirect URI: `{APP_URL}/api/auth/callback`
+4. Consent screen scopes: email, profile, Drive file access, Sheets.
+
+OAuth uses the signed-in teacher's Drive. Instructor files are shared with the instructor email on the activity.

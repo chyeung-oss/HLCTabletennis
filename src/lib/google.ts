@@ -1,0 +1,464 @@
+import { Readable } from "stream";
+import { google } from "googleapis";
+import { GOOGLE_SCOPES, googleRedirectUri } from "./config";
+import type { Activity, AttendanceRecord, SessionLog, SessionUser, Student } from "./types";
+import { blankFormBuffer, fillCca4Form, readFormHeaders } from "./docx-form";
+
+const SETTINGS = "Settings";
+const TRAINING = "Training (Students)";
+const COMPETITION = "Competition (Students)";
+const LOGS = "Instructor Logs";
+
+function oauthClient() {
+  return new google.auth.OAuth2(
+    process.env.GOOGLE_CLIENT_ID,
+    process.env.GOOGLE_CLIENT_SECRET,
+    googleRedirectUri(),
+  );
+}
+
+export function googleAuthUrl(state: string): string {
+  return oauthClient().generateAuthUrl({
+    access_type: "offline",
+    prompt: "consent",
+    scope: GOOGLE_SCOPES,
+    state,
+  });
+}
+
+export async function exchangeGoogleCode(code: string) {
+  const client = oauthClient();
+  const { tokens } = await client.getToken(code);
+  client.setCredentials(tokens);
+  const oauth2 = google.oauth2({ version: "v2", auth: client });
+  const me = await oauth2.userinfo.get();
+  return {
+    email: (me.data.email || "").toLowerCase(),
+    name: me.data.name || me.data.email || "",
+    accessToken: tokens.access_token || "",
+    refreshToken: tokens.refresh_token || "",
+    expiry: tokens.expiry_date || Date.now() + 3500_000,
+  };
+}
+
+async function authFor(user: SessionUser) {
+  const client = oauthClient();
+  client.setCredentials({
+    access_token: user.accessToken,
+    refresh_token: user.refreshToken,
+    expiry_date: user.expiry,
+  });
+  return client;
+}
+
+async function driveOf(user: SessionUser) {
+  return google.drive({ version: "v3", auth: await authFor(user) });
+}
+
+async function sheetsOf(user: SessionUser) {
+  return google.sheets({ version: "v4", auth: await authFor(user) });
+}
+
+async function uploadDocx(
+  user: SessionUser,
+  name: string,
+  buffer: Buffer,
+  fileId?: string,
+) {
+  const drive = await driveOf(user);
+  const media = {
+    mimeType:
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    body: Readable.from(buffer),
+  };
+  if (fileId) {
+    const updated = await drive.files.update({
+      fileId,
+      media,
+      fields: "id",
+    });
+    return updated.data.id!;
+  }
+  const created = await drive.files.create({
+    requestBody: {
+      name,
+      mimeType:
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      appProperties: { ccaAttendance: "form" },
+    },
+    media,
+    fields: "id",
+  });
+  return created.data.id!;
+}
+
+async function downloadDocx(user: SessionUser, fileId: string): Promise<Buffer> {
+  const drive = await driveOf(user);
+  const response = await drive.files.get(
+    { fileId, alt: "media" },
+    { responseType: "arraybuffer" },
+  );
+  return Buffer.from(response.data as ArrayBuffer);
+}
+
+async function shareWith(user: SessionUser, fileId: string, email: string) {
+  if (!email) return;
+  const drive = await driveOf(user);
+  try {
+    await drive.permissions.create({
+      fileId,
+      sendNotificationEmail: false,
+      requestBody: { type: "user", role: "writer", emailAddress: email },
+    });
+  } catch {
+    // Sharing can fail for addresses outside Google; the teacher still owns the files.
+  }
+}
+
+function settingsRows(activity: Activity): string[][] {
+  return [
+    ["key", "value"],
+    ["id", activity.id],
+    ["name", activity.name],
+    ["teacherInCharge", activity.teacherInCharge],
+    ["instructorName", activity.instructorName],
+    ["instructorEmail", activity.instructorEmail],
+    ["venue", activity.venue],
+    ["time", activity.time],
+    ["teacherEmail", activity.teacherEmail],
+    ["driveFileId", activity.driveFileId],
+    ["sheetId", activity.sheetId],
+  ];
+}
+
+function parseSettings(values: string[][]): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const row of values.slice(1)) {
+    if (row[0]) map[row[0]] = row[1] || "";
+  }
+  return map;
+}
+
+function parseStudents(values: string[][]): Student[] {
+  return values.slice(1).flatMap((row) => {
+    if (!row[0] && !row[3]) return [];
+    return [
+      {
+        studentNo: row[0] || "",
+        cls: row[1] || "",
+        classNo: row[2] || "",
+        name: row[3] || "",
+      },
+    ];
+  });
+}
+
+function parseAttendance(
+  values: string[][],
+  eventType: "training" | "competition",
+): AttendanceRecord[] {
+  if (!values.length) return [];
+  const headers = values[0];
+  const records: AttendanceRecord[] = [];
+  for (let col = 4; col < headers.length; col++) {
+    const header = headers[col] || "";
+    if (!header) continue;
+    const [dateLine, ...rest] = header.split("\n");
+    const date = dateLine.trim();
+    const compName = rest.join(" ").replace(/[()]/g, "").trim();
+    const present: string[] = [];
+    for (const row of values.slice(1)) {
+      if ((row[col] || "").includes("✓") && row[0]) present.push(row[0]);
+    }
+    records.push({
+      id: `${eventType}-${col}`,
+      date,
+      eventType,
+      compName: eventType === "competition" ? compName : undefined,
+      present,
+    });
+  }
+  return records;
+}
+
+function parseSessions(values: string[][]): SessionLog[] {
+  return values.slice(1).flatMap((row, index) => {
+    if (!row[1]) return [];
+    return [
+      {
+        id: row[0] || `session-${index}`,
+        date: row[1] || "",
+        arrival: row[2] || "",
+        departure: row[3] || "",
+        hours: row[4] || "",
+        studentCount: Number(row[5] || 0),
+        remarks: row[6] || "",
+        instructorSignature: row[7] || "",
+        teacherSignature: row[8] || "",
+      },
+    ];
+  });
+}
+
+async function readSheet(user: SessionUser, sheetId: string, range: string) {
+  const sheets = await sheetsOf(user);
+  const result = await sheets.spreadsheets.values.get({
+    spreadsheetId: sheetId,
+    range,
+  });
+  return (result.data.values || []) as string[][];
+}
+
+export async function googleList(user: SessionUser): Promise<Activity[]> {
+  const drive = await driveOf(user);
+  const listed = await drive.files.list({
+    q: "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false and appProperties has { key='ccaAttendance' and value='sheet' }",
+    fields: "files(id,name)",
+    pageSize: 100,
+    corpora: "user",
+    includeItemsFromAllDrives: false,
+  });
+  const shared = await drive.files.list({
+    q: "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false and sharedWithMe and appProperties has { key='ccaAttendance' and value='sheet' }",
+    fields: "files(id,name)",
+    pageSize: 100,
+  });
+  const files = [...(listed.data.files || []), ...(shared.data.files || [])];
+  const unique = new Map(files.map((file) => [file.id!, file]));
+  const activities: Activity[] = [];
+  for (const file of unique.values()) {
+    const activity = await googleGet(user, file.id!);
+    if (activity) activities.push(activity);
+  }
+  return activities.filter((activity) => {
+    if (user.role === "teacher") return true;
+    return activity.instructorEmail.toLowerCase() === user.email.toLowerCase();
+  });
+}
+
+export async function googleGet(
+  user: SessionUser,
+  sheetId: string,
+): Promise<Activity | null> {
+  try {
+    const settings = parseSettings(await readSheet(user, sheetId, `${SETTINGS}!A:B`));
+    const training = await readSheet(user, sheetId, `${TRAINING}!A:ZZ`);
+    const competition = await readSheet(user, sheetId, `${COMPETITION}!A:ZZ`);
+    const logs = await readSheet(user, sheetId, `${LOGS}!A:I`);
+    const activity: Activity = {
+      id: settings.id || sheetId,
+      name: settings.name || "",
+      teacherInCharge: settings.teacherInCharge || "",
+      instructorName: settings.instructorName || "",
+      instructorEmail: settings.instructorEmail || "",
+      venue: settings.venue || "",
+      time: settings.time || "",
+      teacherEmail: settings.teacherEmail || "",
+      driveFileId: settings.driveFileId || "",
+      sheetId,
+      students: parseStudents(training),
+      attendance: [
+        ...parseAttendance(training, "training"),
+        ...parseAttendance(competition, "competition"),
+      ],
+      sessions: parseSessions(logs),
+    };
+    if (activity.driveFileId) {
+      try {
+        const headers = await readFormHeaders(
+          await downloadDocx(user, activity.driveFileId),
+        );
+        activity.name = headers.name || activity.name;
+        activity.teacherInCharge = headers.teacherInCharge || activity.teacherInCharge;
+        activity.instructorName = headers.instructorName || activity.instructorName;
+        activity.venue = headers.venue || activity.venue;
+        activity.time = headers.time || activity.time;
+      } catch {
+        // Keep sheet values if the Drive form cannot be read.
+      }
+    }
+    if (
+      user.role !== "teacher" &&
+      activity.instructorEmail.toLowerCase() !== user.email.toLowerCase()
+    ) {
+      return null;
+    }
+    return activity;
+  } catch {
+    return null;
+  }
+}
+
+export async function googleCreate(
+  user: SessionUser,
+  input: {
+    name: string;
+    teacherInCharge: string;
+    instructorName: string;
+    instructorEmail: string;
+    venue: string;
+    time: string;
+  },
+): Promise<Activity> {
+  const sheets = await sheetsOf(user);
+  const created = await sheets.spreadsheets.create({
+    requestBody: {
+      properties: { title: `${input.name} Attendance Record` },
+      sheets: [
+        { properties: { title: TRAINING } },
+        { properties: { title: COMPETITION } },
+        { properties: { title: LOGS } },
+        { properties: { title: SETTINGS } },
+      ],
+    },
+  });
+  const sheetId = created.data.spreadsheetId!;
+  const drive = await driveOf(user);
+  await drive.files.update({
+    fileId: sheetId,
+    requestBody: { appProperties: { ccaAttendance: "sheet" } },
+  });
+
+  const blank = await blankFormBuffer();
+  const driveFileId = await uploadDocx(
+    user,
+    `2627 CCA 4 - ${input.name} Instructor Attendance Record.docx`,
+    blank,
+  );
+
+  const activity: Activity = {
+    id: sheetId,
+    ...input,
+    teacherEmail: user.email,
+    driveFileId,
+    sheetId,
+    students: [],
+    attendance: [],
+    sessions: [],
+  };
+
+  await sheets.spreadsheets.values.batchUpdate({
+    spreadsheetId: sheetId,
+    requestBody: {
+      valueInputOption: "RAW",
+      data: [
+        { range: `${SETTINGS}!A1`, values: settingsRows(activity) },
+        {
+          range: `${TRAINING}!A1`,
+          values: [["Student Number", "Class", "Class Number", "Name"]],
+        },
+        {
+          range: `${COMPETITION}!A1`,
+          values: [["Student Number", "Class", "Class Number", "Name"]],
+        },
+        {
+          range: `${LOGS}!A1`,
+          values: [[
+            "Id",
+            "Date",
+            "Arrival Time",
+            "Departure Time",
+            "Total Hours",
+            "No. of Students",
+            "Remarks",
+            "Instructor Signature",
+            "Teacher Signature",
+          ]],
+        },
+      ],
+    },
+  });
+
+  const filled = await fillCca4Form(activity, blank);
+  await uploadDocx(user, "", filled, driveFileId);
+  await shareWith(user, sheetId, input.instructorEmail);
+  await shareWith(user, driveFileId, input.instructorEmail);
+  return activity;
+}
+
+export async function googleSave(user: SessionUser, activity: Activity) {
+  const sheets = await sheetsOf(user);
+  const trainingHeader = ["Student Number", "Class", "Class Number", "Name"];
+  const competitionHeader = ["Student Number", "Class", "Class Number", "Name"];
+  const trainingRows = activity.students.map((student) => [
+    student.studentNo,
+    student.cls,
+    student.classNo,
+    student.name,
+  ]);
+  const competitionRows = trainingRows.map((row) => [...row]);
+
+  for (const record of activity.attendance.filter((item) => item.eventType === "training")) {
+    trainingHeader.push(record.date);
+    trainingRows.forEach((row, index) => {
+      row.push(record.present.includes(activity.students[index].studentNo) ? "✓" : "");
+    });
+  }
+  for (const record of activity.attendance.filter((item) => item.eventType === "competition")) {
+    competitionHeader.push(
+      record.compName ? `${record.date}\n(${record.compName})` : record.date,
+    );
+    competitionRows.forEach((row, index) => {
+      row.push(record.present.includes(activity.students[index].studentNo) ? "✓" : "");
+    });
+  }
+
+  await sheets.spreadsheets.values.clear({ spreadsheetId: activity.sheetId, range: `${TRAINING}!A:ZZ` });
+  await sheets.spreadsheets.values.clear({ spreadsheetId: activity.sheetId, range: `${COMPETITION}!A:ZZ` });
+  await sheets.spreadsheets.values.clear({ spreadsheetId: activity.sheetId, range: `${LOGS}!A:I` });
+  await sheets.spreadsheets.values.batchUpdate({
+    spreadsheetId: activity.sheetId,
+    requestBody: {
+      valueInputOption: "RAW",
+      data: [
+        { range: `${SETTINGS}!A1`, values: settingsRows(activity) },
+        { range: `${TRAINING}!A1`, values: [trainingHeader, ...trainingRows] },
+        { range: `${COMPETITION}!A1`, values: [competitionHeader, ...competitionRows] },
+        {
+          range: `${LOGS}!A1`,
+          values: [
+            [
+              "Id",
+              "Date",
+              "Arrival Time",
+              "Departure Time",
+              "Total Hours",
+              "No. of Students",
+              "Remarks",
+              "Instructor Signature",
+              "Teacher Signature",
+            ],
+            ...activity.sessions.map((session) => [
+              session.id,
+              session.date,
+              session.arrival,
+              session.departure,
+              session.hours,
+              String(session.studentCount),
+              session.remarks,
+              session.instructorSignature,
+              session.teacherSignature || "",
+            ]),
+          ],
+        },
+      ],
+    },
+  });
+
+  if (activity.driveFileId) {
+    const current = await downloadDocx(user, activity.driveFileId);
+    const filled = await fillCca4Form(activity, current);
+    await uploadDocx(user, "", filled, activity.driveFileId);
+  }
+}
+
+export async function googleFormBuffer(user: SessionUser, activity: Activity) {
+  if (activity.driveFileId) {
+    try {
+      return await downloadDocx(user, activity.driveFileId);
+    } catch {
+      return fillCca4Form(activity);
+    }
+  }
+  return fillCca4Form(activity);
+}
