@@ -44,15 +44,47 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: `Enter ${key}.` }, { status: 400 });
       }
     }
-    const activity = await createActivity(user, {
+    const input = {
       name: String(body.name).trim(),
       teacherInCharge: String(body.teacherInCharge).trim(),
       instructorName: String(body.instructorName).trim(),
       instructorEmail: String(body.instructorEmail).trim().toLowerCase(),
       venue: String(body.venue).trim(),
       time: String(body.time).trim(),
+    };
+    const stream = request.headers.get("accept")?.includes("application/x-ndjson");
+    if (!stream) {
+      const activity = await createActivity(user, input);
+      return NextResponse.json({ activity });
+    }
+
+    const encoder = new TextEncoder();
+    const bodyStream = new ReadableStream({
+      async start(controller) {
+        const send = (payload: unknown) => {
+          controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`));
+        };
+        try {
+          send({ percent: 0, step: "Starting form creation" });
+          const activity = await createActivity(user, input, async (update) => {
+            send(update);
+          });
+          send({ percent: 100, step: "Form created", done: true, activity });
+        } catch (error) {
+          send({
+            error: error instanceof Error ? error.message : "Could not create the form.",
+          });
+        } finally {
+          controller.close();
+        }
+      },
     });
-    return NextResponse.json({ activity });
+    return new Response(bodyStream, {
+      headers: {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
   } catch (error) {
     return errorResponse(error);
   }

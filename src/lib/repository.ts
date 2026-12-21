@@ -1,5 +1,11 @@
 import { randomUUID } from "crypto";
 import { googleConfigured } from "./config";
+import {
+  GOOGLE_CREATE_STEPS,
+  LOCAL_CREATE_STEPS,
+  reportCreateProgress,
+  type CreateProgressHandler,
+} from "./create-progress";
 import { fillCca4Form } from "./docx-form";
 import {
   googleCreate,
@@ -51,18 +57,28 @@ export async function createActivity(
     venue: string;
     time: string;
   },
+  onProgress?: CreateProgressHandler,
 ) {
   if (user.role !== "teacher") throw new Error("Only a teacher can create a form.");
-  const activity = googleEnabled(user)
-    ? await googleCreate(user, input)
-    : localCreate(user, input);
-  const roster = googleEnabled(user)
-    ? await googleLoadRoster(user)
-    : localRoster();
+  const google = googleEnabled(user);
+  const steps = google ? GOOGLE_CREATE_STEPS : LOCAL_CREATE_STEPS;
+  const activity = google
+    ? await googleCreate(user, input, onProgress)
+    : await localCreate(user, input, onProgress);
+  const roster = google ? await googleLoadRoster(user) : localRoster();
   if (roster.length) {
     activity.students = roster;
   }
   await saveActivity(user, activity);
+  await reportCreateProgress(
+    onProgress,
+    steps.length,
+    steps.length,
+    steps[steps.length - 1],
+  );
+  if (!google) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
   return activity;
 }
 
@@ -98,7 +114,7 @@ export async function addStudents(
 export async function deleteSelectedForms(user: SessionUser, ids: string[]) {
   if (user.role !== "teacher") throw new Error("Only a teacher can delete forms.");
   if (googleEnabled(user)) return googleDeleteSelectedForms(user, ids);
-  return localDeleteSelectedForms(ids);
+  return localDeleteSelectedForms(user, ids);
 }
 
 function mergeStudents(students: Student[]) {

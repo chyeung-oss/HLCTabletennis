@@ -2,7 +2,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import type { Activity, SessionUser } from "./types";
+import { canAccessActivity } from "./access";
 import { isTeacherEmail } from "./config";
+import {
+  LOCAL_CREATE_STEPS,
+  reportCreateProgress,
+  type CreateProgressHandler,
+} from "./create-progress";
 
 type Store = { activities: Activity[]; roster: Activity["students"] };
 
@@ -26,8 +32,7 @@ function writeStore(store: Store) {
 }
 
 function visible(activity: Activity, user: SessionUser): boolean {
-  if (user.role === "teacher") return true;
-  return activity.instructorEmail.toLowerCase() === user.email.toLowerCase();
+  return canAccessActivity(user, activity);
 }
 
 export function localList(user: SessionUser): Activity[] {
@@ -48,26 +53,40 @@ export function localSave(activity: Activity) {
   writeStore(store);
 }
 
-export function localCreate(
+export async function localCreate(
   user: SessionUser,
   input: Omit<Activity, "id" | "teacherEmail" | "driveFileId" | "sheetId" | "students" | "attendance" | "sessions">,
-): Activity {
+  onProgress?: CreateProgressHandler,
+): Promise<Activity> {
   if (!isTeacherEmail(user.email)) {
     throw new Error("Only a teacher can create a form.");
   }
+  const total = LOCAL_CREATE_STEPS.length;
   const id = randomUUID();
   const activity: Activity = {
     ...input,
     id,
     teacherEmail: user.email,
-    driveFileId: `local-form-${id}`,
-    sheetId: `local-sheet-${id}`,
+    driveFileId: "",
+    sheetId: "",
     students: [...readStore().roster],
     attendance: [],
     sessions: [],
   };
   localSave(activity);
+  await reportCreateProgress(onProgress, 1, total, LOCAL_CREATE_STEPS[0]);
+  await pauseForLocalPreview();
+
+  activity.driveFileId = `local-form-${id}`;
+  activity.sheetId = `local-sheet-${id}`;
+  localSave(activity);
+  await reportCreateProgress(onProgress, 2, total, LOCAL_CREATE_STEPS[1]);
+  await pauseForLocalPreview();
   return activity;
+}
+
+function pauseForLocalPreview() {
+  return new Promise((resolve) => setTimeout(resolve, 400));
 }
 
 export function localRoster(): Activity["students"] {
@@ -80,14 +99,16 @@ export function localSaveRoster(students: Activity["students"]) {
   writeStore(store);
 }
 
-export function localDeleteSelectedForms(ids: string[]) {
+export function localDeleteSelectedForms(user: SessionUser, ids: string[]) {
   const store = readStore();
   const selected = new Set(ids);
   const roster = mergeStudents([
     ...store.roster,
     ...store.activities.flatMap((activity) => activity.students),
   ]);
-  const remaining = store.activities.filter((activity) => !selected.has(activity.id));
+  const remaining = store.activities.filter(
+    (activity) => !(selected.has(activity.id) && visible(activity, user)),
+  );
   const deleted = store.activities.length - remaining.length;
   writeStore({ activities: remaining, roster });
   return { deleted, roster };

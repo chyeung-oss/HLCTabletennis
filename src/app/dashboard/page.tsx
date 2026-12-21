@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import { useRouter } from "next/navigation";
 import { PrintPreview } from "@/components/PrintPreview";
 import { SignaturePad } from "@/components/SignaturePad";
@@ -396,20 +397,74 @@ function NewForm({
     venue: "",
     time: "",
   });
+  const [busy, setBusy] = useState(false);
+  const [percent, setPercent] = useState(0);
+  const [step, setStep] = useState("");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const response = await fetch("/api/activities", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(form),
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      onError(data.error || "Could not create the form.");
-      return;
+    setBusy(true);
+    setPercent(0);
+    setStep("Starting form creation");
+    try {
+      const response = await fetch("/api/activities", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/x-ndjson",
+        },
+        body: JSON.stringify(form),
+      });
+      if (!response.ok || !response.body) {
+        const data = await response.json().catch(() => ({}));
+        onError(data.error || "Could not create the form.");
+        return;
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let activityId = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const eventData = JSON.parse(line) as {
+            percent?: number;
+            step?: string;
+            done?: boolean;
+            error?: string;
+            activity?: { id: string };
+          };
+          if (eventData.error) {
+            onError(eventData.error);
+            return;
+          }
+          flushSync(() => {
+            if (typeof eventData.percent === "number") setPercent(eventData.percent);
+            if (eventData.step) setStep(eventData.step);
+          });
+          if (eventData.activity?.id) activityId = eventData.activity.id;
+        }
+      }
+      if (!activityId) {
+        onError("Could not create the form.");
+        return;
+      }
+      flushSync(() => {
+        setPercent(100);
+        setStep("Form created");
+      });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      onCreated(activityId);
+    } catch {
+      onError("Could not create the form.");
+    } finally {
+      setBusy(false);
     }
-    onCreated(data.activity.id);
   }
 
   return (
@@ -439,8 +494,25 @@ function NewForm({
           />
         </label>
       ))}
-      <button className="w-full rounded-lg bg-orange-500 px-4 py-3 font-semibold text-white">
-        Create form
+      {busy ? (
+        <div className="space-y-2 rounded-lg border border-orange-200 bg-orange-50 p-3">
+          <p className="text-sm font-semibold text-orange-900">
+            Creating form and attendance sheet… {percent}%
+          </p>
+          <div className="h-3 overflow-hidden rounded-full bg-orange-100">
+            <div
+              className="h-3 rounded-full bg-orange-500"
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+          <p className="text-sm text-orange-900">{step}</p>
+        </div>
+      ) : null}
+      <button
+        className="w-full rounded-lg bg-orange-500 px-4 py-3 font-semibold text-white disabled:opacity-50"
+        disabled={busy}
+      >
+        {busy ? `Creating… ${percent}%` : "Create form"}
       </button>
     </form>
   );

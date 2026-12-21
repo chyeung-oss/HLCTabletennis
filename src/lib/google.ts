@@ -2,6 +2,12 @@ import { Readable } from "stream";
 import { google } from "googleapis";
 import { GOOGLE_SCOPES, googleRedirectUri } from "./config";
 import type { Activity, AttendanceRecord, SessionLog, SessionUser, Student } from "./types";
+import { canAccessActivity } from "./access";
+import {
+  GOOGLE_CREATE_STEPS,
+  reportCreateProgress,
+  type CreateProgressHandler,
+} from "./create-progress";
 import { blankFormBuffer, fillCca4Form, readFormHeaders } from "./docx-form";
 
 const SETTINGS = "Settings";
@@ -218,22 +224,22 @@ export async function googleList(user: SessionUser): Promise<Activity[]> {
     corpora: "user",
     includeItemsFromAllDrives: false,
   });
-  const shared = await drive.files.list({
-    q: "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false and sharedWithMe and appProperties has { key='ccaAttendance' and value='sheet' }",
-    fields: "files(id,name)",
-    pageSize: 100,
-  });
-  const files = [...(listed.data.files || []), ...(shared.data.files || [])];
+  const files = [...(listed.data.files || [])];
+  if (user.role !== "teacher") {
+    const shared = await drive.files.list({
+      q: "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false and sharedWithMe and appProperties has { key='ccaAttendance' and value='sheet' }",
+      fields: "files(id,name)",
+      pageSize: 100,
+    });
+    files.push(...(shared.data.files || []));
+  }
   const unique = new Map(files.map((file) => [file.id!, file]));
   const activities: Activity[] = [];
   for (const file of unique.values()) {
     const activity = await googleGet(user, file.id!);
     if (activity) activities.push(activity);
   }
-  return activities.filter((activity) => {
-    if (user.role === "teacher") return true;
-    return activity.instructorEmail.toLowerCase() === user.email.toLowerCase();
-  });
+  return activities.filter((activity) => canAccessActivity(user, activity));
 }
 
 export async function googleGet(
@@ -277,10 +283,7 @@ export async function googleGet(
         // Keep sheet values if the Drive form cannot be read.
       }
     }
-    if (
-      user.role !== "teacher" &&
-      activity.instructorEmail.toLowerCase() !== user.email.toLowerCase()
-    ) {
+    if (!canAccessActivity(user, activity)) {
       return null;
     }
     return activity;
@@ -299,7 +302,9 @@ export async function googleCreate(
     venue: string;
     time: string;
   },
+  onProgress?: CreateProgressHandler,
 ): Promise<Activity> {
+  const total = GOOGLE_CREATE_STEPS.length;
   const sheets = await sheetsOf(user);
   const created = await sheets.spreadsheets.create({
     requestBody: {
@@ -318,6 +323,7 @@ export async function googleCreate(
     fileId: sheetId,
     requestBody: { appProperties: { ccaAttendance: "sheet" } },
   });
+  await reportCreateProgress(onProgress, 1, total, GOOGLE_CREATE_STEPS[0]);
 
   const blank = await blankFormBuffer();
   const driveFileId = await uploadDocx(
@@ -325,6 +331,7 @@ export async function googleCreate(
     `2627 CCA 4 - ${input.name} Instructor Attendance Record.docx`,
     blank,
   );
+  await reportCreateProgress(onProgress, 2, total, GOOGLE_CREATE_STEPS[1]);
 
   const activity: Activity = {
     id: sheetId,
@@ -368,11 +375,15 @@ export async function googleCreate(
       ],
     },
   });
+  await reportCreateProgress(onProgress, 3, total, GOOGLE_CREATE_STEPS[2]);
 
   const filled = await fillCca4Form(activity, blank);
   await uploadDocx(user, "", filled, driveFileId);
+  await reportCreateProgress(onProgress, 4, total, GOOGLE_CREATE_STEPS[3]);
+
   await shareWith(user, sheetId, input.instructorEmail);
   await shareWith(user, driveFileId, input.instructorEmail);
+  await reportCreateProgress(onProgress, 5, total, GOOGLE_CREATE_STEPS[4]);
   return activity;
 }
 
