@@ -53,6 +53,11 @@ export type SessionUser = {
   expiry?: number;
 };
 
+export type InstructorGrant = {
+  email: string;
+  teacherEmail: string;
+};
+
 export type ActivitySummary = {
   id: string;
   name: string;

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { isTeacherEmail } from "@/lib/config";
-import { exchangeGoogleCode, googleList } from "@/lib/google";
+import { exchangeGoogleCode, googleInstructorCanSignIn } from "@/lib/google";
 import { writeSession } from "@/lib/session";
 import type { SessionUser } from "@/lib/types";
 
@@ -32,8 +32,8 @@ export async function GET(request: NextRequest) {
       expiry: googleUser.expiry,
     };
     if (!teacher) {
-      const activities = await googleList(session);
-      if (!activities.length) {
+      const allowed = await googleInstructorCanSignIn(session);
+      if (!allowed) {
         return NextResponse.redirect(new URL("/?error=access", url.origin));
       }
     }

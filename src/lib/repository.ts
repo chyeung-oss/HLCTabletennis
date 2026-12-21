@@ -12,7 +12,9 @@ import {
   googleDeleteSelectedForms,
   googleFormBuffer,
   googleGet,
+  googleGrantInstructor,
   googleList,
+  googleListInstructors,
   googleLoadRoster,
   googleSave,
   googleSaveRoster,
@@ -22,7 +24,9 @@ import {
   localCreate,
   localDeleteSelectedForms,
   localGet,
+  localGrantInstructor,
   localList,
+  localListInstructors,
   localRoster,
   localSave,
   localSaveRoster,
@@ -109,6 +113,18 @@ export async function addStudents(
   if (googleEnabled(user)) await googleSaveRoster(user, roster);
   else localSaveRoster(roster);
   return activity;
+}
+
+export async function listInstructors(user: SessionUser) {
+  if (user.role !== "teacher") throw new Error("Only a teacher can view instructor access.");
+  return googleEnabled(user) ? googleListInstructors(user) : localListInstructors(user);
+}
+
+export async function grantInstructor(user: SessionUser, email: string) {
+  if (user.role !== "teacher") throw new Error("Only a teacher can grant instructor access.");
+  return googleEnabled(user)
+    ? googleGrantInstructor(user, email)
+    : localGrantInstructor(user, email);
 }
 
 export async function deleteSelectedForms(user: SessionUser, ids: string[]) {

@@ -9,7 +9,7 @@ import { hoursFromTimes, studentCountForDate } from "@/lib/hours";
 import type { Activity, ActivitySummary, AttendanceRecord } from "@/lib/types";
 
 type User = { email: string; name: string; role: "teacher" | "instructor"; mode: string };
-type Tab = "mark" | "edit" | "add" | "log" | "preview" | "new" | "delete";
+type Tab = "mark" | "edit" | "add" | "log" | "preview" | "new" | "delete" | "instructors";
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -28,6 +28,7 @@ export default function DashboardPage() {
     { id: "log", label: "Instructor" },
     { id: "preview", label: "Print" },
     { id: "new", label: "New form" },
+    { id: "instructors", label: "Instructors" },
     { id: "delete", label: "Delete forms" },
   ];
   const instructorTabs: { id: Tab; label: string }[] = [
@@ -189,7 +190,16 @@ export default function DashboardPage() {
           />
         ) : null}
 
-        {tab !== "new" && tab !== "delete" && !activityId ? (
+        {tab === "instructors" && user.role === "teacher" ? (
+          <InstructorAccess
+            onGranted={(email) =>
+              setStatus(`${email} can now open student attendance marking and their instructor page.`)
+            }
+            onError={setError}
+          />
+        ) : null}
+
+        {tab !== "new" && tab !== "delete" && tab !== "instructors" && !activityId ? (
           <p className="rounded-xl bg-white p-4 shadow">
             {user.role === "teacher"
               ? "Create a new form, then select the activity."
@@ -277,6 +287,88 @@ export default function DashboardPage() {
         ) : null}
       </main>
     </div>
+  );
+}
+
+function InstructorAccess({
+  onGranted,
+  onError,
+}: {
+  onGranted: (email: string) => void;
+  onError: (message: string) => void;
+}) {
+  const [email, setEmail] = useState("");
+  const [instructors, setInstructors] = useState<{ email: string }[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    fetch("/api/instructors")
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) {
+          onError(data.error || "Could not load instructor access.");
+          return;
+        }
+        setInstructors(data.instructors || []);
+      })
+      .catch(() => onError("Could not load instructor access."));
+  }, [onError]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    const response = await fetch("/api/instructors", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    });
+    const data = await response.json();
+    setBusy(false);
+    if (!response.ok) {
+      onError(data.error || "Could not grant instructor access.");
+      return;
+    }
+    setInstructors(data.instructors || []);
+    onGranted(email.trim().toLowerCase());
+    setEmail("");
+  }
+
+  return (
+    <form className="space-y-3 rounded-xl bg-white p-4 shadow" onSubmit={submit}>
+      <h2 className="text-lg font-semibold">Grant instructor access</h2>
+      <p className="text-sm text-gray-600">
+        Enter an instructor email to let that person open student attendance marking
+        and their own instructor attendance page. They will only see forms you shared
+        with them.
+      </p>
+      <label className="block text-sm">
+        Instructor email
+        <input
+          className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2"
+          value={email}
+          onChange={(event) => setEmail(event.target.value)}
+          placeholder="instructor@example.com"
+        />
+      </label>
+      <button
+        className="w-full rounded-lg bg-orange-500 px-4 py-3 font-semibold text-white disabled:opacity-50"
+        disabled={busy}
+      >
+        Grant access
+      </button>
+      <div className="space-y-1">
+        <p className="text-sm font-medium">Instructors with access</p>
+        {instructors.length ? (
+          instructors.map((item) => (
+            <p key={item.email} className="rounded-lg border border-gray-200 px-3 py-2 text-sm">
+              {item.email}
+            </p>
+          ))
+        ) : (
+          <p className="text-sm text-gray-600">No instructor has been granted access yet.</p>
+        )}
+      </div>
+    </form>
   );
 }
 

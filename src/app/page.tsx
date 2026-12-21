@@ -82,8 +82,8 @@ export default function HomePage() {
             <form className="space-y-3" onSubmit={localSignIn}>
               <p className="text-sm text-gray-600">
                 Local preview sign-in is on until Google credentials are added. Teacher
-                email: {status.teacherEmails.join(", ")}. After a teacher creates an
-                activity, the instructor email on that activity can sign in.
+                email: {status.teacherEmails.join(", ")}. An instructor can sign in after
+                a teacher grants that email access.
               </p>
               <input
                 className="w-full rounded-lg border border-gray-200 px-3 py-2"

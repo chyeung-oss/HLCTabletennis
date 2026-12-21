@@ -20,7 +20,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error:
-          "This email is not a teacher, and no activity lists it as the instructor yet.",
+          "This email is not a teacher, and no teacher has granted it instructor access yet.",
       },
       { status: 403 },
     );

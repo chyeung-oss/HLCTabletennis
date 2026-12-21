@@ -1,7 +1,14 @@
 import { Readable } from "stream";
 import { google } from "googleapis";
-import { GOOGLE_SCOPES, googleRedirectUri } from "./config";
-import type { Activity, AttendanceRecord, SessionLog, SessionUser, Student } from "./types";
+import { GOOGLE_SCOPES, googleRedirectUri, isTeacherEmail } from "./config";
+import type {
+  Activity,
+  AttendanceRecord,
+  InstructorGrant,
+  SessionLog,
+  SessionUser,
+  Student,
+} from "./types";
 import { canAccessActivity } from "./access";
 import {
   GOOGLE_CREATE_STEPS,
@@ -286,6 +293,12 @@ export async function googleGet(
     if (!canAccessActivity(user, activity)) {
       return null;
     }
+    if (
+      user.role !== "teacher" &&
+      !(await googleInstructorGrantedBy(user, activity.teacherEmail, user.email))
+    ) {
+      return null;
+    }
     return activity;
   } catch {
     return null;
@@ -381,6 +394,7 @@ export async function googleCreate(
   await uploadDocx(user, "", filled, driveFileId);
   await reportCreateProgress(onProgress, 4, total, GOOGLE_CREATE_STEPS[3]);
 
+  await googleGrantInstructor(user, input.instructorEmail);
   await shareWith(user, sheetId, input.instructorEmail);
   await shareWith(user, driveFileId, input.instructorEmail);
   await reportCreateProgress(onProgress, 5, total, GOOGLE_CREATE_STEPS[4]);
@@ -463,7 +477,10 @@ export async function googleSave(user: SessionUser, activity: Activity) {
   }
 }
 
-async function listAppFiles(user: SessionUser, kind: "sheet" | "form" | "roster") {
+async function listAppFiles(
+  user: SessionUser,
+  kind: "sheet" | "form" | "roster" | "instructors",
+) {
   const drive = await driveOf(user);
   const listed = await drive.files.list({
     q: `trashed=false and appProperties has { key='ccaAttendance' and value='${kind}' }`,
@@ -517,6 +534,123 @@ export async function googleSaveRoster(user: SessionUser, students: Student[]) {
       ],
     },
   });
+}
+
+async function instructorSheetId(user: SessionUser) {
+  const existing = (await listAppFiles(user, "instructors"))[0]?.id;
+  if (existing) return existing;
+  const sheets = await sheetsOf(user);
+  const drive = await driveOf(user);
+  const created = await sheets.spreadsheets.create({
+    requestBody: {
+      properties: { title: "CCA Instructor Access" },
+      sheets: [{ properties: { title: "Instructors" } }],
+    },
+  });
+  const sheetId = created.data.spreadsheetId!;
+  await drive.files.update({
+    fileId: sheetId,
+    requestBody: { appProperties: { ccaAttendance: "instructors" } },
+  });
+  await sheets.spreadsheets.values.update({
+    spreadsheetId: sheetId,
+    range: "Instructors!A1",
+    valueInputOption: "RAW",
+    requestBody: { values: [["Instructor Email", "Teacher Email"]] },
+  });
+  return sheetId;
+}
+
+export async function googleListInstructors(user: SessionUser): Promise<InstructorGrant[]> {
+  const sheetId = (await listAppFiles(user, "instructors"))[0]?.id;
+  if (!sheetId) return [];
+  const rows = await readSheet(user, sheetId, "Instructors!A:B");
+  return rows.slice(1).flatMap((row) => {
+    const email = (row[0] || "").trim().toLowerCase();
+    const teacherEmail = (row[1] || user.email).trim().toLowerCase();
+    if (!email) return [];
+    return [{ email, teacherEmail }];
+  });
+}
+
+export async function googleGrantInstructor(user: SessionUser, email: string) {
+  if (user.role !== "teacher" || !isTeacherEmail(user.email)) {
+    throw new Error("Only a teacher can grant instructor access.");
+  }
+  const instructorEmail = email.trim().toLowerCase();
+  if (!instructorEmail || !instructorEmail.includes("@")) {
+    throw new Error("Enter an instructor email.");
+  }
+  if (isTeacherEmail(instructorEmail)) {
+    throw new Error("That email is already a teacher.");
+  }
+  const sheetId = await instructorSheetId(user);
+  const grants = await googleListInstructors(user);
+  if (!grants.some((grant) => grant.email === instructorEmail)) {
+    const sheets = await sheetsOf(user);
+    await sheets.spreadsheets.values.append({
+      spreadsheetId: sheetId,
+      range: "Instructors!A:B",
+      valueInputOption: "RAW",
+      requestBody: {
+        values: [[instructorEmail, user.email.trim().toLowerCase()]],
+      },
+    });
+  }
+  await shareWith(user, sheetId, instructorEmail);
+  const activities = await googleList(user);
+  for (const activity of activities) {
+    if (activity.instructorEmail.trim().toLowerCase() !== instructorEmail) continue;
+    if (activity.sheetId) await shareWith(user, activity.sheetId, instructorEmail);
+    if (activity.driveFileId) await shareWith(user, activity.driveFileId, instructorEmail);
+  }
+  return googleListInstructors(user);
+}
+
+export async function googleInstructorCanSignIn(user: SessionUser) {
+  const drive = await driveOf(user);
+  const sharedAccess = await drive.files.list({
+    q: "trashed=false and sharedWithMe and appProperties has { key='ccaAttendance' and value='instructors' }",
+    fields: "files(id)",
+    pageSize: 10,
+  });
+  if (sharedAccess.data.files?.length) return true;
+  const activities = await googleList(user);
+  return activities.length > 0;
+}
+
+async function googleInstructorGrantedBy(
+  user: SessionUser,
+  teacherEmail: string,
+  instructorEmail: string,
+) {
+  const teacher = teacherEmail.trim().toLowerCase();
+  const instructor = instructorEmail.trim().toLowerCase();
+  if (!teacher || !instructor) return false;
+  try {
+    const drive = await driveOf(user);
+    const shared = await drive.files.list({
+      q: "trashed=false and sharedWithMe and appProperties has { key='ccaAttendance' and value='instructors' }",
+      fields: "files(id)",
+      pageSize: 100,
+    });
+    for (const file of shared.data.files || []) {
+      if (!file.id) continue;
+      const rows = await readSheet(user, file.id, "Instructors!A:B");
+      if (
+        rows.slice(1).some(
+          (row) =>
+            (row[0] || "").trim().toLowerCase() === instructor &&
+            (!(row[1] || "").trim() || (row[1] || "").trim().toLowerCase() === teacher),
+        )
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    // Fall through to the form instructor email if the access sheet cannot be read.
+  }
+  return true;
 }
 
 export async function googleDeleteSelectedForms(user: SessionUser, ids: string[]) {

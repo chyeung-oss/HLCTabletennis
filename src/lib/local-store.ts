@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
-import type { Activity, SessionUser } from "./types";
+import type { Activity, InstructorGrant, SessionUser } from "./types";
 import { canAccessActivity } from "./access";
 import { isTeacherEmail } from "./config";
 import {
@@ -10,19 +10,25 @@ import {
   type CreateProgressHandler,
 } from "./create-progress";
 
-type Store = { activities: Activity[]; roster: Activity["students"] };
+type Store = {
+  activities: Activity[];
+  roster: Activity["students"];
+  instructors: InstructorGrant[];
+};
 
 const FILE = path.join(process.cwd(), "data", "store.json");
 
 function readStore(): Store {
   try {
     const parsed = JSON.parse(readFileSync(FILE, "utf8")) as Partial<Store>;
+    const activities = parsed.activities || [];
     return {
-      activities: parsed.activities || [],
+      activities,
       roster: parsed.roster || [],
+      instructors: mergeGrants(parsed.instructors || [], grantsFromActivities(activities)),
     };
   } catch {
-    return { activities: [], roster: [] };
+    return { activities: [], roster: [], instructors: [] };
   }
 }
 
@@ -32,7 +38,9 @@ function writeStore(store: Store) {
 }
 
 function visible(activity: Activity, user: SessionUser): boolean {
-  return canAccessActivity(user, activity);
+  if (!canAccessActivity(user, activity)) return false;
+  if (user.role === "teacher") return true;
+  return localInstructorGrantedBy(activity.teacherEmail, user.email);
 }
 
 export function localList(user: SessionUser): Activity[] {
@@ -80,6 +88,7 @@ export async function localCreate(
   activity.driveFileId = `local-form-${id}`;
   activity.sheetId = `local-sheet-${id}`;
   localSave(activity);
+  localGrantInstructor(user, activity.instructorEmail);
   await reportCreateProgress(onProgress, 2, total, LOCAL_CREATE_STEPS[1]);
   await pauseForLocalPreview();
   return activity;
@@ -110,7 +119,7 @@ export function localDeleteSelectedForms(user: SessionUser, ids: string[]) {
     (activity) => !(selected.has(activity.id) && visible(activity, user)),
   );
   const deleted = store.activities.length - remaining.length;
-  writeStore({ activities: remaining, roster });
+  writeStore({ activities: remaining, roster, instructors: store.instructors });
   return { deleted, roster };
 }
 
@@ -127,7 +136,66 @@ function mergeStudents(students: Activity["students"]) {
 
 export function localInstructorKnown(email: string): boolean {
   const needle = email.trim().toLowerCase();
-  return readStore().activities.some(
-    (activity) => activity.instructorEmail.toLowerCase() === needle,
+  return readStore().instructors.some((grant) => grant.email === needle);
+}
+
+export function localListInstructors(user: SessionUser): InstructorGrant[] {
+  return readStore().instructors.filter(
+    (grant) => grant.teacherEmail === user.email.trim().toLowerCase(),
   );
+}
+
+export function localGrantInstructor(user: SessionUser, email: string): InstructorGrant[] {
+  if (user.role !== "teacher" || !isTeacherEmail(user.email)) {
+    throw new Error("Only a teacher can grant instructor access.");
+  }
+  const instructorEmail = email.trim().toLowerCase();
+  if (!instructorEmail || !instructorEmail.includes("@")) {
+    throw new Error("Enter an instructor email.");
+  }
+  if (isTeacherEmail(instructorEmail)) {
+    throw new Error("That email is already a teacher.");
+  }
+  const store = readStore();
+  const teacherEmail = user.email.trim().toLowerCase();
+  if (
+    !store.instructors.some(
+      (grant) => grant.email === instructorEmail && grant.teacherEmail === teacherEmail,
+    )
+  ) {
+    store.instructors.push({ email: instructorEmail, teacherEmail });
+    writeStore(store);
+  }
+  return localListInstructors(user);
+}
+
+function localInstructorGrantedBy(teacherEmail: string, instructorEmail: string) {
+  const teacher = teacherEmail.trim().toLowerCase();
+  const instructor = instructorEmail.trim().toLowerCase();
+  return readStore().instructors.some(
+    (grant) => grant.teacherEmail === teacher && grant.email === instructor,
+  );
+}
+
+function grantsFromActivities(activities: Activity[]): InstructorGrant[] {
+  return activities.flatMap((activity) => {
+    const email = activity.instructorEmail.trim().toLowerCase();
+    const teacherEmail = activity.teacherEmail.trim().toLowerCase();
+    if (!email || !teacherEmail) return [];
+    return [{ email, teacherEmail }];
+  });
+}
+
+function mergeGrants(left: InstructorGrant[], right: InstructorGrant[]) {
+  const seen = new Set<string>();
+  const grants: InstructorGrant[] = [];
+  for (const grant of [...left, ...right]) {
+    const email = grant.email.trim().toLowerCase();
+    const teacherEmail = grant.teacherEmail.trim().toLowerCase();
+    const key = `${teacherEmail}|${email}`;
+    if (!email || !teacherEmail || seen.has(key)) continue;
+    seen.add(key);
+    grants.push({ email, teacherEmail });
+  }
+  return grants;
 }
