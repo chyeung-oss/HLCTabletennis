@@ -7,11 +7,12 @@ This app is a Next.js project for the existing Vercel project `hlc-table-tennis`
 ## What it does
 
 - Google sign-in. Teachers get the full site, including Edit. Instructors can mark student attendance and open their own instructor page.
-- Teacher creates a form: blank CCA 4 file in that teacher's Google Drive, plus a Google Sheet for the activity.
+- Teacher creates a form: the updated CCA 4 template is copied into that teacher's Google Drive, plus a Google Sheet for the activity.
 - Selecting an activity reads the Drive form and writes activity, Teacher in-Charge, Name of Instructor, venue, time, and each session's date, arrival, departure, hours, student count, and signatures.
 - Student count fills from the attendance just marked.
 - Instructor signs on screen (iPad and phone). The signature is placed on the form.
 - In-app print preview of the filled form.
+- Teachers can delete all forms after typing DELETE ALL FORMS. This removes the CCA 4 files and matching attendance sheets, and keeps the student roster. Instructors cannot see this function.
 
 Teacher access is limited to emails in `TEACHER_EMAILS`. The default teacher email is `chyeung@hlc.edu.hk`.
 

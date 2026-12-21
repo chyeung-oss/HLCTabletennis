@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { errorResponse, isResponse, requireUser } from "@/lib/api";
-import { createActivity, listActivities } from "@/lib/repository";
+import { createActivity, deleteAllForms, listActivities } from "@/lib/repository";
+
+const DELETE_CONFIRMATION = "DELETE ALL FORMS";
 
 export async function GET() {
   const user = await requireUser();
@@ -51,5 +53,23 @@ export async function POST(request: Request) {
     return NextResponse.json({ activity });
   } catch (error) {
     return errorResponse(error);
+  }
+}
+
+export async function DELETE(request: Request) {
+  const user = await requireUser(["teacher"]);
+  if (isResponse(user)) return user;
+  try {
+    const body = (await request.json()) as { confirm?: string };
+    if (body.confirm !== DELETE_CONFIRMATION) {
+      return NextResponse.json(
+        { error: `Type ${DELETE_CONFIRMATION} to confirm.` },
+        { status: 400 },
+      );
+    }
+    const roster = await deleteAllForms(user);
+    return NextResponse.json({ ok: true, rosterCount: roster.length });
+  } catch (error) {
+    return errorResponse(error, 500);
   }
 }

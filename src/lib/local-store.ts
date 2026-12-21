@@ -4,15 +4,19 @@ import { randomUUID } from "crypto";
 import type { Activity, SessionUser } from "./types";
 import { isTeacherEmail } from "./config";
 
-type Store = { activities: Activity[] };
+type Store = { activities: Activity[]; roster: Activity["students"] };
 
 const FILE = path.join(process.cwd(), "data", "store.json");
 
 function readStore(): Store {
   try {
-    return JSON.parse(readFileSync(FILE, "utf8")) as Store;
+    const parsed = JSON.parse(readFileSync(FILE, "utf8")) as Partial<Store>;
+    return {
+      activities: parsed.activities || [],
+      roster: parsed.roster || [],
+    };
   } catch {
-    return { activities: [] };
+    return { activities: [], roster: [] };
   }
 }
 
@@ -58,12 +62,43 @@ export function localCreate(
     teacherEmail: user.email,
     driveFileId: `local-form-${id}`,
     sheetId: `local-sheet-${id}`,
-    students: [],
+    students: [...readStore().roster],
     attendance: [],
     sessions: [],
   };
   localSave(activity);
   return activity;
+}
+
+export function localRoster(): Activity["students"] {
+  return readStore().roster;
+}
+
+export function localSaveRoster(students: Activity["students"]) {
+  const store = readStore();
+  store.roster = students;
+  writeStore(store);
+}
+
+export function localDeleteAllForms() {
+  const store = readStore();
+  const roster = mergeStudents([
+    ...store.roster,
+    ...store.activities.flatMap((activity) => activity.students),
+  ]);
+  writeStore({ activities: [], roster });
+  return roster;
+}
+
+function mergeStudents(students: Activity["students"]) {
+  const seen = new Set<string>();
+  const roster: Activity["students"] = [];
+  for (const student of students) {
+    if (!student.studentNo || seen.has(student.studentNo)) continue;
+    seen.add(student.studentNo);
+    roster.push(student);
+  }
+  return roster;
 }
 
 export function localInstructorKnown(email: string): boolean {

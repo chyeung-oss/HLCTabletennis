@@ -452,6 +452,103 @@ export async function googleSave(user: SessionUser, activity: Activity) {
   }
 }
 
+async function listAppFiles(user: SessionUser, kind: "sheet" | "form" | "roster") {
+  const drive = await driveOf(user);
+  const listed = await drive.files.list({
+    q: `trashed=false and appProperties has { key='ccaAttendance' and value='${kind}' }`,
+    fields: "files(id,name)",
+    pageSize: 100,
+  });
+  return listed.data.files || [];
+}
+
+export async function googleLoadRoster(user: SessionUser): Promise<Student[]> {
+  const files = await listAppFiles(user, "roster");
+  const sheetId = files[0]?.id;
+  if (!sheetId) return [];
+  return parseStudents(await readSheet(user, sheetId, "Roster!A:D"));
+}
+
+export async function googleSaveRoster(user: SessionUser, students: Student[]) {
+  const sheets = await sheetsOf(user);
+  const drive = await driveOf(user);
+  let sheetId = (await listAppFiles(user, "roster"))[0]?.id;
+  if (!sheetId) {
+    const created = await sheets.spreadsheets.create({
+      requestBody: {
+        properties: { title: "CCA Student Roster" },
+        sheets: [{ properties: { title: "Roster" } }],
+      },
+    });
+    sheetId = created.data.spreadsheetId!;
+    await drive.files.update({
+      fileId: sheetId,
+      requestBody: { appProperties: { ccaAttendance: "roster" } },
+    });
+  }
+  await sheets.spreadsheets.values.clear({
+    spreadsheetId: sheetId,
+    range: "Roster!A:D",
+  });
+  await sheets.spreadsheets.values.update({
+    spreadsheetId: sheetId,
+    range: "Roster!A1",
+    valueInputOption: "RAW",
+    requestBody: {
+      values: [
+        ["Student Number", "Class", "Class Number", "Name"],
+        ...students.map((student) => [
+          student.studentNo,
+          student.cls,
+          student.classNo,
+          student.name,
+        ]),
+      ],
+    },
+  });
+}
+
+export async function googleDeleteAllForms(user: SessionUser) {
+  const activities = await googleList(user);
+  const roster = mergeStudents([
+    ...(await googleLoadRoster(user)),
+    ...activities.flatMap((activity) => activity.students),
+  ]);
+  await googleSaveRoster(user, roster);
+
+  const drive = await driveOf(user);
+  const ids = new Set<string>();
+  for (const activity of activities) {
+    if (activity.sheetId) ids.add(activity.sheetId);
+    if (activity.driveFileId) ids.add(activity.driveFileId);
+  }
+  for (const file of [
+    ...(await listAppFiles(user, "sheet")),
+    ...(await listAppFiles(user, "form")),
+  ]) {
+    if (file.id) ids.add(file.id);
+  }
+  for (const fileId of ids) {
+    try {
+      await drive.files.delete({ fileId });
+    } catch {
+      // Keep going so one missing file does not leave the rest of the forms in place.
+    }
+  }
+  return roster;
+}
+
+function mergeStudents(students: Student[]) {
+  const seen = new Set<string>();
+  const roster: Student[] = [];
+  for (const student of students) {
+    if (!student.studentNo || seen.has(student.studentNo)) continue;
+    seen.add(student.studentNo);
+    roster.push(student);
+  }
+  return roster;
+}
+
 export async function googleFormBuffer(user: SessionUser, activity: Activity) {
   if (activity.driveFileId) {
     try {

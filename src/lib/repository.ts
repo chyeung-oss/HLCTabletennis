@@ -3,17 +3,23 @@ import { googleConfigured } from "./config";
 import { fillCca4Form } from "./docx-form";
 import {
   googleCreate,
+  googleDeleteAllForms,
   googleFormBuffer,
   googleGet,
   googleList,
+  googleLoadRoster,
   googleSave,
+  googleSaveRoster,
 } from "./google";
 import { studentCountForDate } from "./hours";
 import {
   localCreate,
+  localDeleteAllForms,
   localGet,
   localList,
+  localRoster,
   localSave,
+  localSaveRoster,
 } from "./local-store";
 import type {
   Activity,
@@ -50,9 +56,13 @@ export async function createActivity(
   const activity = googleEnabled(user)
     ? await googleCreate(user, input)
     : localCreate(user, input);
-  if (!googleEnabled(user)) {
-    await saveActivity(user, activity);
+  const roster = googleEnabled(user)
+    ? await googleLoadRoster(user)
+    : localRoster();
+  if (roster.length) {
+    activity.students = roster;
   }
+  await saveActivity(user, activity);
   return activity;
 }
 
@@ -76,7 +86,30 @@ export async function addStudents(
     }
   }
   await saveActivity(user, activity);
+  const roster = mergeStudents([
+    ...(googleEnabled(user) ? await googleLoadRoster(user) : localRoster()),
+    ...activity.students,
+  ]);
+  if (googleEnabled(user)) await googleSaveRoster(user, roster);
+  else localSaveRoster(roster);
   return activity;
+}
+
+export async function deleteAllForms(user: SessionUser) {
+  if (user.role !== "teacher") throw new Error("Only a teacher can delete forms.");
+  if (googleEnabled(user)) return googleDeleteAllForms(user);
+  return localDeleteAllForms();
+}
+
+function mergeStudents(students: Student[]) {
+  const seen = new Set<string>();
+  const roster: Student[] = [];
+  for (const student of students) {
+    if (!student.studentNo || seen.has(student.studentNo)) continue;
+    seen.add(student.studentNo);
+    roster.push(student);
+  }
+  return roster;
 }
 
 export async function markAttendance(

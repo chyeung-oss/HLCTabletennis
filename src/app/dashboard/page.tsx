@@ -8,7 +8,7 @@ import { hoursFromTimes, studentCountForDate } from "@/lib/hours";
 import type { Activity, ActivitySummary, AttendanceRecord } from "@/lib/types";
 
 type User = { email: string; name: string; role: "teacher" | "instructor"; mode: string };
-type Tab = "mark" | "edit" | "add" | "log" | "preview" | "new";
+type Tab = "mark" | "edit" | "add" | "log" | "preview" | "new" | "delete";
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -27,6 +27,7 @@ export default function DashboardPage() {
     { id: "log", label: "Instructor" },
     { id: "preview", label: "Print" },
     { id: "new", label: "New form" },
+    { id: "delete", label: "Delete all forms" },
   ];
   const instructorTabs: { id: Tab; label: string }[] = [
     { id: "mark", label: "Mark" },
@@ -187,7 +188,7 @@ export default function DashboardPage() {
           />
         ) : null}
 
-        {tab !== "new" && !activityId ? (
+        {tab !== "new" && tab !== "delete" && !activityId ? (
           <p className="rounded-xl bg-white p-4 shadow">
             {user.role === "teacher"
               ? "Create a new form, then select the activity."
@@ -236,6 +237,21 @@ export default function DashboardPage() {
             onError={setError}
           />
         ) : null}
+        {tab === "delete" && user.role === "teacher" ? (
+          <DeleteAllForms
+            activities={activities}
+            onDeleted={async (rosterCount) => {
+              setActivities([]);
+              setActivityId("");
+              setActivity(null);
+              setTab("new");
+              setStatus(
+                `All forms were deleted. The student roster was kept (${rosterCount} student${rosterCount === 1 ? "" : "s"}).`,
+              );
+            }}
+            onError={setError}
+          />
+        ) : null}
         {activity && tab === "preview" && user.role === "teacher" ? (
           <div className="space-y-3">
             <div className="no-print flex gap-2">
@@ -257,6 +273,70 @@ export default function DashboardPage() {
         ) : null}
       </main>
     </div>
+  );
+}
+
+function DeleteAllForms({
+  activities,
+  onDeleted,
+  onError,
+}: {
+  activities: ActivitySummary[];
+  onDeleted: (rosterCount: number) => void;
+  onError: (message: string) => void;
+}) {
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (confirm !== "DELETE ALL FORMS") {
+      onError("Type DELETE ALL FORMS to confirm.");
+      return;
+    }
+    setBusy(true);
+    const response = await fetch("/api/activities", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm }),
+    });
+    const data = await response.json();
+    setBusy(false);
+    if (!response.ok) {
+      onError(data.error || "Could not delete the forms.");
+      return;
+    }
+    onDeleted(Number(data.rosterCount || 0));
+  }
+
+  return (
+    <form className="space-y-3 rounded-xl border border-red-200 bg-white p-4 shadow" onSubmit={submit}>
+      <h2 className="text-lg font-semibold text-red-700">Delete all forms</h2>
+      <p className="text-sm text-gray-700">
+        This deletes every CCA 4 form and its matching attendance sheet from Google
+        Drive, and clears those forms from this site. The student roster is kept.
+        This cannot be undone from the site.
+      </p>
+      <p className="text-sm text-gray-700">
+        {activities.length
+          ? `Forms that will be deleted: ${activities.map((item) => item.name).join(", ")}.`
+          : "There are no forms to delete."}
+      </p>
+      <label className="block text-sm">
+        Type DELETE ALL FORMS to confirm
+        <input
+          className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2"
+          value={confirm}
+          onChange={(event) => setConfirm(event.target.value)}
+        />
+      </label>
+      <button
+        className="w-full rounded-lg bg-red-600 px-4 py-3 font-semibold text-white disabled:opacity-50"
+        disabled={busy || confirm !== "DELETE ALL FORMS" || activities.length === 0}
+      >
+        Delete all forms
+      </button>
+    </form>
   );
 }
 
