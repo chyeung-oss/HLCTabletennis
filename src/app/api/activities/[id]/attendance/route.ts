@@ -14,6 +14,12 @@ export async function POST(
     if (!body.date && !body.recordId) {
       return NextResponse.json({ error: "Select a date." }, { status: 400 });
     }
+    if (body.recordId && user.role !== "teacher") {
+      return NextResponse.json(
+        { error: "Only a teacher can edit past attendance." },
+        { status: 403 },
+      );
+    }
     const activity = await markAttendance(user, id, {
       date: String(body.date || ""),
       eventType: body.eventType === "competition" ? "competition" : "training",

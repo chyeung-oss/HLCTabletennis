@@ -30,7 +30,6 @@ export default function DashboardPage() {
   ];
   const instructorTabs: { id: Tab; label: string }[] = [
     { id: "mark", label: "Mark" },
-    { id: "edit", label: "Edit" },
     { id: "log", label: "Instructor" },
   ];
   const tabs = user?.role === "teacher" ? teacherTabs : instructorTabs;
@@ -206,7 +205,7 @@ export default function DashboardPage() {
             onError={setError}
           />
         ) : null}
-        {activity && tab === "edit" ? (
+        {activity && tab === "edit" && user.role === "teacher" ? (
           <EditPanel
             activity={activity}
             onSaved={async () => {
