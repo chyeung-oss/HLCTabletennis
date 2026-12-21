@@ -508,8 +508,10 @@ export async function googleSaveRoster(user: SessionUser, students: Student[]) {
   });
 }
 
-export async function googleDeleteAllForms(user: SessionUser) {
+export async function googleDeleteSelectedForms(user: SessionUser, ids: string[]) {
+  const selected = new Set(ids);
   const activities = await googleList(user);
+  const toDelete = activities.filter((activity) => selected.has(activity.id));
   const roster = mergeStudents([
     ...(await googleLoadRoster(user)),
     ...activities.flatMap((activity) => activity.students),
@@ -517,25 +519,19 @@ export async function googleDeleteAllForms(user: SessionUser) {
   await googleSaveRoster(user, roster);
 
   const drive = await driveOf(user);
-  const ids = new Set<string>();
-  for (const activity of activities) {
-    if (activity.sheetId) ids.add(activity.sheetId);
-    if (activity.driveFileId) ids.add(activity.driveFileId);
+  const fileIds = new Set<string>();
+  for (const activity of toDelete) {
+    if (activity.sheetId) fileIds.add(activity.sheetId);
+    if (activity.driveFileId) fileIds.add(activity.driveFileId);
   }
-  for (const file of [
-    ...(await listAppFiles(user, "sheet")),
-    ...(await listAppFiles(user, "form")),
-  ]) {
-    if (file.id) ids.add(file.id);
-  }
-  for (const fileId of ids) {
+  for (const fileId of fileIds) {
     try {
       await drive.files.delete({ fileId });
     } catch {
-      // Keep going so one missing file does not leave the rest of the forms in place.
+      // Keep going so one missing file does not leave the matching pair in place.
     }
   }
-  return roster;
+  return { deleted: toDelete.length, roster };
 }
 
 function mergeStudents(students: Student[]) {

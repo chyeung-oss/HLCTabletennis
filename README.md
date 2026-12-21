@@ -12,7 +12,7 @@ This app is a Next.js project for the existing Vercel project `hlc-table-tennis`
 - Student count fills from the attendance just marked.
 - Instructor signs on screen (iPad and phone). The signature is placed on the form.
 - In-app print preview of the filled form.
-- Teachers can delete all forms after typing DELETE ALL FORMS. This removes the CCA 4 files and matching attendance sheets, and keeps the student roster. Instructors cannot see this function.
+- Teachers can select forms to delete after typing DELETE FORMS. Only the selected CCA 4 files and matching attendance sheets are removed. Unselected forms and the student roster are kept. Instructors cannot see this function.
 
 Teacher access is limited to emails in `TEACHER_EMAILS`. The default teacher email is `chyeung@hlc.edu.hk`.
 

@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { errorResponse, isResponse, requireUser } from "@/lib/api";
-import { createActivity, deleteAllForms, listActivities } from "@/lib/repository";
+import { createActivity, deleteSelectedForms, listActivities } from "@/lib/repository";
 
-const DELETE_CONFIRMATION = "DELETE ALL FORMS";
+const DELETE_CONFIRMATION = "DELETE FORMS";
 
 export async function GET() {
   const user = await requireUser();
@@ -17,6 +17,8 @@ export async function GET() {
         instructorEmail: activity.instructorEmail,
         venue: activity.venue,
         time: activity.time,
+        driveFileId: activity.driveFileId,
+        sheetId: activity.sheetId,
       })),
     });
   } catch (error) {
@@ -60,15 +62,26 @@ export async function DELETE(request: Request) {
   const user = await requireUser(["teacher"]);
   if (isResponse(user)) return user;
   try {
-    const body = (await request.json()) as { confirm?: string };
+    const body = (await request.json()) as { confirm?: string; ids?: string[] };
     if (body.confirm !== DELETE_CONFIRMATION) {
       return NextResponse.json(
         { error: `Type ${DELETE_CONFIRMATION} to confirm.` },
         { status: 400 },
       );
     }
-    const roster = await deleteAllForms(user);
-    return NextResponse.json({ ok: true, rosterCount: roster.length });
+    const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
+    if (!ids.length) {
+      return NextResponse.json(
+        { error: "Select at least one form to delete." },
+        { status: 400 },
+      );
+    }
+    const result = await deleteSelectedForms(user, ids);
+    return NextResponse.json({
+      ok: true,
+      deleted: result.deleted,
+      rosterCount: result.roster.length,
+    });
   } catch (error) {
     return errorResponse(error, 500);
   }

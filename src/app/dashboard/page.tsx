@@ -27,7 +27,7 @@ export default function DashboardPage() {
     { id: "log", label: "Instructor" },
     { id: "preview", label: "Print" },
     { id: "new", label: "New form" },
-    { id: "delete", label: "Delete all forms" },
+    { id: "delete", label: "Delete forms" },
   ];
   const instructorTabs: { id: Tab; label: string }[] = [
     { id: "mark", label: "Mark" },
@@ -238,15 +238,18 @@ export default function DashboardPage() {
           />
         ) : null}
         {tab === "delete" && user.role === "teacher" ? (
-          <DeleteAllForms
+          <DeleteForms
             activities={activities}
-            onDeleted={async (rosterCount) => {
-              setActivities([]);
-              setActivityId("");
-              setActivity(null);
-              setTab("new");
+            onDeleted={async (deleted, rosterCount) => {
+              const response = await fetch("/api/activities");
+              const data = await response.json();
+              const remaining = data.activities || [];
+              setActivities(remaining);
+              const nextId = remaining[0]?.id || "";
+              setActivityId(nextId);
+              if (!nextId) setActivity(null);
               setStatus(
-                `All forms were deleted. The student roster was kept (${rosterCount} student${rosterCount === 1 ? "" : "s"}).`,
+                `${deleted} form${deleted === 1 ? "" : "s"} deleted. Unselected forms and the student roster were kept (${rosterCount} student${rosterCount === 1 ? "" : "s"}).`,
               );
             }}
             onError={setError}
@@ -276,54 +279,90 @@ export default function DashboardPage() {
   );
 }
 
-function DeleteAllForms({
+function DeleteForms({
   activities,
   onDeleted,
   onError,
 }: {
   activities: ActivitySummary[];
-  onDeleted: (rosterCount: number) => void;
+  onDeleted: (deleted: number, rosterCount: number) => void;
   onError: (message: string) => void;
 }) {
+  const [selected, setSelected] = useState<string[]>([]);
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
 
+  function toggle(id: string) {
+    setSelected((current) =>
+      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+    );
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (confirm !== "DELETE ALL FORMS") {
-      onError("Type DELETE ALL FORMS to confirm.");
+    if (!selected.length) {
+      onError("Select at least one form to delete.");
+      return;
+    }
+    if (confirm !== "DELETE FORMS") {
+      onError("Type DELETE FORMS to confirm.");
       return;
     }
     setBusy(true);
     const response = await fetch("/api/activities", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirm }),
+      body: JSON.stringify({ confirm, ids: selected }),
     });
     const data = await response.json();
     setBusy(false);
     if (!response.ok) {
-      onError(data.error || "Could not delete the forms.");
+      onError(data.error || "Could not delete the selected forms.");
       return;
     }
-    onDeleted(Number(data.rosterCount || 0));
+    setSelected([]);
+    setConfirm("");
+    onDeleted(Number(data.deleted || 0), Number(data.rosterCount || 0));
   }
 
   return (
     <form className="space-y-3 rounded-xl border border-red-200 bg-white p-4 shadow" onSubmit={submit}>
-      <h2 className="text-lg font-semibold text-red-700">Delete all forms</h2>
+      <h2 className="text-lg font-semibold text-red-700">Delete forms</h2>
       <p className="text-sm text-gray-700">
-        This deletes every CCA 4 form and its matching attendance sheet from Google
-        Drive, and clears those forms from this site. The student roster is kept.
-        This cannot be undone from the site.
+        Tick the CCA 4 forms to delete. Each selected form and its matching attendance
+        sheet will be removed from Google Drive and from this site. Unselected forms
+        and the student roster are kept. This cannot be undone from the site.
       </p>
-      <p className="text-sm text-gray-700">
-        {activities.length
-          ? `Forms that will be deleted: ${activities.map((item) => item.name).join(", ")}.`
-          : "There are no forms to delete."}
-      </p>
+      {activities.length ? (
+        <div className="space-y-2">
+          {activities.map((item) => (
+            <label
+              key={item.id}
+              className="flex items-start gap-3 rounded-lg border border-gray-200 p-3"
+            >
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={selected.includes(item.id)}
+                onChange={() => toggle(item.id)}
+              />
+              <span>
+                <span className="block font-medium">{item.name}</span>
+                <span className="block text-sm text-gray-600">
+                  CCA 4 form: 2627 CCA 4 - {item.name} Instructor Attendance Record.docx
+                </span>
+                <span className="block text-sm text-gray-600">
+                  Attendance sheet: {item.name} Attendance Record
+                </span>
+              </span>
+            </label>
+          ))}
+        </div>
+      ) : (
+        <p className="text-sm text-gray-700">There are no forms to delete.</p>
+      )}
       <label className="block text-sm">
-        Type DELETE ALL FORMS to confirm
+        Type DELETE FORMS to confirm
         <input
           className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2"
           value={confirm}
@@ -332,9 +371,11 @@ function DeleteAllForms({
       </label>
       <button
         className="w-full rounded-lg bg-red-600 px-4 py-3 font-semibold text-white disabled:opacity-50"
-        disabled={busy || confirm !== "DELETE ALL FORMS" || activities.length === 0}
+        disabled={
+          busy || confirm !== "DELETE FORMS" || selected.length === 0 || activities.length === 0
+        }
       >
-        Delete all forms
+        Delete selected forms
       </button>
     </form>
   );

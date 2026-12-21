@@ -60,4 +60,6 @@ export type ActivitySummary = {
   instructorEmail: string;
   venue: string;
   time: string;
+  driveFileId: string;
+  sheetId: string;
 };

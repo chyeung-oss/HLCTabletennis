@@ -3,7 +3,7 @@ import { googleConfigured } from "./config";
 import { fillCca4Form } from "./docx-form";
 import {
   googleCreate,
-  googleDeleteAllForms,
+  googleDeleteSelectedForms,
   googleFormBuffer,
   googleGet,
   googleList,
@@ -14,7 +14,7 @@ import {
 import { studentCountForDate } from "./hours";
 import {
   localCreate,
-  localDeleteAllForms,
+  localDeleteSelectedForms,
   localGet,
   localList,
   localRoster,
@@ -95,10 +95,10 @@ export async function addStudents(
   return activity;
 }
 
-export async function deleteAllForms(user: SessionUser) {
+export async function deleteSelectedForms(user: SessionUser, ids: string[]) {
   if (user.role !== "teacher") throw new Error("Only a teacher can delete forms.");
-  if (googleEnabled(user)) return googleDeleteAllForms(user);
-  return localDeleteAllForms();
+  if (googleEnabled(user)) return googleDeleteSelectedForms(user, ids);
+  return localDeleteSelectedForms(ids);
 }
 
 function mergeStudents(students: Student[]) {

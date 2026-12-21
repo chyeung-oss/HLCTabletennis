@@ -80,14 +80,17 @@ export function localSaveRoster(students: Activity["students"]) {
   writeStore(store);
 }
 
-export function localDeleteAllForms() {
+export function localDeleteSelectedForms(ids: string[]) {
   const store = readStore();
+  const selected = new Set(ids);
   const roster = mergeStudents([
     ...store.roster,
     ...store.activities.flatMap((activity) => activity.students),
   ]);
-  writeStore({ activities: [], roster });
-  return roster;
+  const remaining = store.activities.filter((activity) => !selected.has(activity.id));
+  const deleted = store.activities.length - remaining.length;
+  writeStore({ activities: remaining, roster });
+  return { deleted, roster };
 }
 
 function mergeStudents(students: Activity["students"]) {
