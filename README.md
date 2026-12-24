@@ -16,6 +16,8 @@ This app is a Next.js project for the existing Vercel project `hlc-table-tennis`
 
 Teacher access is limited to emails in `TEACHER_EMAILS`. The default teacher email is `chyeung@hlc.edu.hk`. A teacher sees only forms whose `teacherEmail` matches their signed-in email. Instructor access is granted by a teacher from the Instructors tab.
 
+The public privacy policy is at `/privacy` and does not require sign-in.
+
 ## Local run
 
 ```bash

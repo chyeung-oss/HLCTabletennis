@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 type Status = {
@@ -97,6 +98,11 @@ export default function HomePage() {
             </form>
           ) : null}
           {error ? <p className="text-sm text-red-600">{error}</p> : null}
+          <p className="text-sm text-gray-600">
+            <Link className="text-orange-700 underline" href="/privacy">
+              Privacy policy
+            </Link>
+          </p>
         </div>
       </div>
     </main>
